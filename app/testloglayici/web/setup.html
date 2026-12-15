@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test Loglayıcı — İlk Kurulum</title>
+<style>
+  :root { --bg:#0d1117; --card:#1a2230; --border:#2d3a4f; --text:#eef2f7; --muted:#9aa8bc; --accent:#4e9bff; --ok:#2ed47a; --err:#ff4d5e; --warn:#ffb020; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:"Segoe UI",system-ui,sans-serif; display:grid; place-items:center; min-height:100vh; padding:20px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:28px; width:min(760px,100%); box-shadow:0 10px 40px rgba(0,0,0,.4); }
+  h1 { margin:0 0 4px; font-size:24px; }
+  .sub { color:var(--muted); margin-bottom:22px; }
+  .step { display:flex; gap:14px; align-items:flex-start; padding:12px 0; border-bottom:1px solid var(--border); }
+  .step:last-child { border-bottom:none; }
+  .ico { width:28px; height:28px; border-radius:50%; display:grid; place-items:center; flex:none; font-weight:800; border:2px solid var(--border); color:var(--muted); }
+  .running .ico { border-color:var(--accent); border-top-color:transparent; animation:spin 1s linear infinite; }
+  .done .ico { background:var(--ok); border-color:var(--ok); color:#0b1220; }
+  .error .ico { background:var(--err); border-color:var(--err); color:#fff; }
+  .skipped .ico { border-color:var(--warn); color:var(--warn); }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .title { font-weight:700; }
+  .detail { color:var(--muted); font-size:14px; }
+  .bar { height:12px; background:#0d1117; border:1px solid var(--border); border-radius:6px; overflow:hidden; margin-top:8px; }
+  .bar div { height:100%; background:var(--accent); width:0; transition:width .4s; }
+  .err { background:rgba(255,77,94,.12); border:1px solid var(--err); border-radius:10px; padding:14px; margin-top:16px; }
+  .hint { background:rgba(255,176,32,.12); border:1px solid var(--warn); border-radius:10px; padding:14px; margin-top:10px; font-size:14px; }
+  button { border:none; border-radius:10px; padding:10px 18px; font-weight:700; cursor:pointer; margin-top:14px; margin-right:8px; }
+  .primary { background:var(--accent); color:#fff; }
+  .secondary { background:transparent; color:var(--text); border:1px solid var(--border); }
+  pre { background:#0d1117; border:1px solid var(--border); border-radius:8px; padding:10px; font-size:12px; color:var(--muted); max-height:180px; overflow:auto; white-space:pre-wrap; margin-top:18px; }
+  .hidden { display:none; }
+  .ver { position:fixed; right:12px; bottom:10px; color:var(--muted); font-family:Consolas,monospace; font-size:13px; }
+  .done-box { text-align:center; padding:20px 0 0; font-size:18px; color:var(--ok); font-weight:700; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Test Loglayıcı — İlk Kurulum</h1>
+  <div class="sub">Kütüphaneler ve yapay zeka modelleri bir kereliğine indiriliyor. Bu işlem internet hızınıza göre birkaç dakika sürebilir. Sonrasında uygulama tamamen çevrimdışı çalışır.</div>
+  <div id="steps"></div>
+  <div id="errBox" class="err hidden"></div>
+  <div id="hintBox" class="hint hidden"></div>
+  <div id="btns" class="hidden">
+    <button class="primary" id="retry">Tekrar Dene</button>
+    <button class="secondary hidden" id="skip">Modelleri Sonra İndir</button>
+  </div>
+  <div id="doneBox" class="done-box hidden">✓ Kurulum tamamlandı. Uygulama açılıyor...</div>
+  <pre id="log"></pre>
+</div>
+<div class="ver">v{{VERSION}}</div>
+<script>
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const ICON = { pending: "", running: "", done: "✓", error: "!", skipped: "–" };
+let finished = false;
+
+async function poll() {
+  if (finished) return waitForApp();
+  try {
+    const r = await fetch("/api/setup/status", { cache: "no-store" });
+    if (!r.ok) throw new Error();
+    const s = await r.json();
+    render(s);
+    if (s.status === "done") { finished = true; return setTimeout(waitForApp, 1500); }
+  } catch (_) {
+    // Kurulum sunucusu kapandıysa asıl uygulama açılıyor demektir
+    return waitForApp();
+  }
+  setTimeout(poll, 700);
+}
+
+async function waitForApp() {
+  document.getElementById("doneBox").classList.remove("hidden");
+  try {
+    const r = await fetch("/api/ping", { cache: "no-store" });
+    if (r.ok) { const j = await r.json(); if (j.app === "TestLoglayici") { location.href = "/"; return; } }
+  } catch (_) {}
+  setTimeout(waitForApp, 1000);
+}
+
+function render(s) {
+  document.getElementById("steps").innerHTML = s.steps.map((st) => {
+    let bar = "";
+    if (st.status === "running" && st.id === "models" && s.progress && s.progress.total) {
+      const pct = Math.round(s.progress.done / s.progress.total * 100);
+      bar = `<div class="detail">${esc(s.progress.message)} — %${pct}</div><div class="bar"><div style="width:${pct}%"></div></div>`;
+    }
+    return `<div class="step ${st.status}"><div class="ico">${ICON[st.status] || ""}</div>
+      <div style="flex:1"><div class="title">${esc(st.title)}</div><div class="detail">${esc(st.detail)}</div>${bar}</div></div>`;
+  }).join("");
+  const err = s.status === "error";
+  document.getElementById("errBox").classList.toggle("hidden", !err);
+  document.getElementById("errBox").textContent = err ? s.error : "";
+  document.getElementById("hintBox").classList.toggle("hidden", !(err && s.hint));
+  document.getElementById("hintBox").textContent = s.hint || "";
+  document.getElementById("btns").classList.toggle("hidden", !err);
+  document.getElementById("skip").classList.toggle("hidden", !(err && s.can_skip_models));
+  document.getElementById("log").textContent = (s.log || []).join("\n");
+}
+
+document.getElementById("retry").onclick = () => fetch("/api/setup/retry", { method: "POST" });
+document.getElementById("skip").onclick = () => fetch("/api/setup/skip-models", { method: "POST" });
+poll();
+</script>
+</body>
+</html>

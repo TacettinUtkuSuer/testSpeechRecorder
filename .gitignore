@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+.ci/
+build/
+dist/
+.pytest_cache/
+notes.md

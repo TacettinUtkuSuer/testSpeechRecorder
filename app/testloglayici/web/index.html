@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test Loglayıcı</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23161e2e'/%3E%3Crect x='24' y='10' width='16' height='28' rx='8' fill='%23eef2f7'/%3E%3Ccircle cx='53' cy='49' r='9' fill='%232ed47a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css?v={{VERSION}}">
+<script>
+  // Tema seçimini sayfa çizilmeden uygula (yanıp sönmeyi önler)
+  document.documentElement.dataset.theme = localStorage.getItem("theme") || "dark";
+</script>
+</head>
+<body>
+<header>
+  <div class="brand"><div class="logo">🎙</div><span>Test Loglayıcı</span></div>
+  <nav id="nav">
+    <button data-view="record" class="active">Kayıt<span id="navRecDot" class="dot hidden"></span></button>
+    <button data-view="review">Analiz ve İnceleme</button>
+    <button data-view="history">Geçmiş Testler</button>
+    <button data-view="profiles">Ses Profilleri</button>
+    <button data-view="settings">Ayarlar</button>
+  </nav>
+  <div class="header-right">
+    <span class="clock-small" id="headerClock">--:--:--</span>
+    <button class="icon-btn" id="btnNetwork" title="Tablet/telefondan bağlan">📱 Ağ</button>
+    <button class="icon-btn" id="btnTheme" title="Koyu/Açık tema">🌓</button>
+  </div>
+</header>
+
+<main>
+  <!-- ================================================================ KAYIT -->
+  <section class="view active" id="view-record">
+    <div class="card" id="recIdle">
+      <h2>Yeni Test Kaydı</h2>
+      <div class="rec-form">
+        <label class="field">Test Adı
+          <input type="text" id="testName" maxlength="80" placeholder="örn: Pompa_Basinc_Testi" autocomplete="off">
+          <span class="hint">Klasör: tarih-saat + test adı</span>
+        </label>
+        <label class="field">Mikrofon
+          <div class="row" style="flex-wrap:nowrap">
+            <select id="deviceSelect" style="flex:1"></select>
+            <button class="icon-btn" id="btnRefreshDevices" title="Mikrofon listesini yenile">⟳</button>
+          </div>
+          <span class="hint">USB mikrofon koparsa otomatik yeniden bağlanır</span>
+        </label>
+        <label class="field">Analiz Modeli
+          <select id="modelSelect"></select>
+          <span class="hint" id="modelHint"></span>
+        </label>
+        <label class="field">Konuşmacı Sayısı
+          <input type="number" id="numSpeakers" min="1" max="20" placeholder="Otomatik">
+          <span class="hint">Bilmiyorsanız boş bırakın</span>
+        </label>
+      </div>
+      <button class="big-btn start" id="btnStart">● BAŞLAT</button>
+      <div class="timers" style="margin-bottom:0">
+        <div class="timer-box"><div class="lbl">Gerçek Saat</div><div class="val" id="idleClock">--:--:--</div></div>
+        <div class="timer-box"><div class="lbl">Durum</div>
+          <div style="padding-top:14px"><span class="status-pill idle"><span class="dot"></span>HAZIR</span></div>
+          <div class="muted small" style="margin-top:10px" id="idleAnalysisInfo"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card live hidden" id="recLive">
+      <div class="rec-name" id="liveName"></div>
+      <span class="status-pill rec" id="livePill"><span class="dot"></span><span id="liveState">KAYIT</span></span>
+      <div class="timers">
+        <div class="timer-box main"><div class="lbl">Geçen Süre</div><div class="val" id="liveElapsed">00:00:00</div></div>
+        <div class="timer-box"><div class="lbl">Gerçek Saat</div><div class="val" id="liveClock">--:--:--</div></div>
+      </div>
+      <div id="liveWarning" class="warning-box hidden"></div>
+      <div class="vu-wrap">
+        <div class="vu"><div class="bar" id="vuBar"></div><div class="peak" id="vuPeak"></div><div class="db" id="vuDb">-∞ dB</div></div>
+        <canvas class="wave" id="wave"></canvas>
+      </div>
+      <div class="rec-actions">
+        <button class="bm-btn" id="btnBookmark">⚑ İŞARETÇİ BIRAK<br><span class="small">Space · Ctrl+Alt+B</span></button>
+        <button class="big-btn stop" id="btnStop">■ DURDUR</button>
+      </div>
+      <div class="rec-meta">
+        <span>Mikrofon: <b id="liveDevice"></b></span>
+        <span>İşaretçi: <b id="liveBm">0</b></span>
+        <span>Parça: <b id="liveParts">0</b></span>
+        <span>Disk: <b id="liveDisk"></b></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================ İNCELEME -->
+  <section class="view" id="view-review">
+    <div id="reviewEmpty" class="card empty">Henüz incelenecek bir test seçilmedi. Bir kaydı durdurduğunuzda analiz burada görünür; eski testler için <a href="#" data-goto="history">Geçmiş Testler</a>.</div>
+    <div id="reviewBody" class="hidden">
+      <div class="card">
+        <div class="review-head">
+          <div>
+            <h2 id="rvName"></h2>
+            <div class="muted small" id="rvMeta"></div>
+          </div>
+          <div class="spacer"></div>
+          <button class="btn" id="btnOpenFolder">📂 Klasörü Aç</button>
+          <button class="btn" id="btnReanalyze">↻ Yeniden Analiz</button>
+        </div>
+        <div id="rvProgress" class="hidden" style="margin-top:16px">
+          <div class="progress"><div id="rvBar"></div></div>
+          <div class="progress-info"><span id="rvStage"></span><span id="rvEta"></span></div>
+        </div>
+        <div id="rvError" class="error-box hidden"></div>
+        <div id="rvRecovered" class="warning-box hidden">Bu kayıt beklenmedik bir kapanma sonrası otomatik olarak kurtarıldı.</div>
+      </div>
+
+      <div id="rvResults" class="hidden">
+        <div class="card">
+          <audio id="player" controls preload="metadata"></audio>
+          <canvas class="timeline" id="timeline"></canvas>
+          <div class="muted small" style="margin-top:6px">Zaman çizelgesine tıklayarak o ana gidebilirsiniz. Turuncu çizgiler işaretçilerdir.</div>
+        </div>
+        <div class="card">
+          <div class="row" style="margin-bottom:12px">
+            <h2 style="margin:0">Konuşmacılar</h2>
+            <div class="spacer"></div>
+            <button class="btn primary" id="btnSaveNames">İsimleri Kaydet</button>
+          </div>
+          <div class="speakers" id="speakers"></div>
+          <div class="muted small" style="margin-top:10px">Aynı ismi iki konuşmacıya verirseniz satırları tek kişi olarak birleştirilir. "Ses profili olarak kaydet" seçilirse sonraki testlerde bu kişi otomatik tanınır.</div>
+        </div>
+        <div class="card">
+          <h2>Konuşma Kayıtları</h2>
+          <div class="table-tools">
+            <input type="text" id="txSearch" placeholder="Metinde ara...">
+            <select id="txSpeaker"></select>
+          </div>
+          <table class="tx">
+            <thead><tr><th>Saat</th><th>Geçen Süre</th><th>Konuşmacı</th><th>Metin</th></tr></thead>
+            <tbody id="txBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================ GEÇMİŞ -->
+  <section class="view" id="view-history">
+    <div class="card">
+      <div class="row" style="margin-bottom:10px">
+        <h2 style="margin:0">Geçmiş Testler</h2>
+        <div class="spacer"></div>
+        <span class="muted small" id="histDir"></span>
+        <button class="btn" id="btnOpenRoot">📂 Kayıt Klasörü</button>
+      </div>
+      <table class="hist">
+        <thead><tr><th>Tarih</th><th>Test Adı</th><th>Süre</th><th>Konuşmacılar</th><th>Durum</th></tr></thead>
+        <tbody id="histBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ================================================================ SES PROFİLLERİ -->
+  <section class="view" id="view-profiles">
+    <div class="grid2">
+      <div class="card">
+        <h2>Test Öncesi Ses Tanıtma</h2>
+        <p class="muted">Kişi 5 saniye boyunca mikrofona normal sesiyle konuşur. Sonraki testlerde bu kişi otomatik olarak isimlendirilir.</p>
+        <label class="field">İsim <input type="text" id="enrollName" maxlength="60" placeholder="örn: Ahmet"></label>
+        <div style="height:12px"></div>
+        <label class="field">Mikrofon <select id="enrollDevice"></select></label>
+        <div style="height:16px"></div>
+        <button class="btn primary" id="btnEnroll">● 5 sn Kaydet ve Profil Oluştur</button>
+        <div id="enrollStatus" class="muted" style="margin-top:12px"></div>
+      </div>
+      <div class="card">
+        <h2>Kayıtlı Profiller</h2>
+        <table class="hist"><thead><tr><th>İsim</th><th>Güncelleme</th><th></th></tr></thead><tbody id="profBody"></tbody></table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================================================================ AYARLAR -->
+  <section class="view" id="view-settings">
+    <div class="grid2">
+      <div class="card">
+        <h2>Konuşma Tanıma Modeli</h2>
+        <div class="muted small" id="hwInfo" style="margin-bottom:10px"></div>
+        <div class="model-list" id="modelList"></div>
+        <div id="dlProgress" class="hidden" style="margin-top:12px">
+          <div class="progress"><div id="dlBar"></div></div>
+          <div class="progress-info"><span id="dlMsg"></span></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Mühendislik Terimleri Sözlüğü</h2>
+        <p class="muted small" style="margin-top:0">Virgül veya satır başı ile ayırın. Whisper'a ipucu olarak verilir ve bu terimlerin doğru yazılmasını sağlar.</p>
+        <textarea id="glossary" rows="8"></textarea>
+        <div class="row small" style="margin-top:6px"><span class="muted" id="glossaryCount"></span></div>
+      </div>
+      <div class="card">
+        <h2>Konuşmacı Ayrıştırma Hassasiyeti</h2>
+        <input type="range" id="threshold" min="0.30" max="0.80" step="0.01">
+        <div class="row small muted"><span>← Daha çok konuşmacı</span><span class="spacer"></span><b id="thresholdVal"></b><span class="spacer"></span><span>Daha az konuşmacı →</span></div>
+        <p class="muted small">Aynı kişi birden fazla konuşmacıya bölünüyorsa sağa; farklı kişiler birleşiyorsa sola kaydırın. Mevcut testlere "Yeniden Analiz" ile uygulanır.</p>
+      </div>
+      <div class="card">
+        <h2>Genel</h2>
+        <label class="field">Kayıt Klasörü <input type="text" id="recordDir"></label>
+        <div style="height:12px"></div>
+        <label class="row"><input type="checkbox" id="openBrowser"> Uygulama açılınca arayüzü tarayıcıda aç</label>
+        <div style="height:16px"></div>
+        <button class="btn primary" id="btnSaveSettings">Ayarları Kaydet</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="modal" class="modal-bg hidden"><div class="modal" id="modalBox"></div></div>
+<div id="toasts"></div>
+<div class="version-badge" title="Test Loglayıcı sürümü">v{{VERSION}}</div>
+
+<script src="/static/app.js?v={{VERSION}}"></script>
+</body>
+</html>

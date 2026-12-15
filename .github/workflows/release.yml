@@ -1,0 +1,133 @@
+name: Derle ve Yayınla
+
+# Yalnızca VERSION dosyası değişince (main dalında) veya elle tetiklenince çalışır;
+# doküman değişiklikleri derleme başlatmaz.
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Sürüm artırma (none = VERSION dosyasındaki sürümle derle)"
+        type: choice
+        options: [none, patch, minor, major]
+        default: none
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sürümü belirle (gerekirse artır)
+        id: ver
+        env:
+          BUMP: ${{ github.event.inputs.bump }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = (Get-Content VERSION -Raw).Trim()
+          if ($env:BUMP -in @('patch', 'minor', 'major')) {
+            $p = $v.Split('.') | ForEach-Object { [int]$_ }
+            switch ($env:BUMP) {
+              'major' { $p = @($p[0] + 1, 0, 0) }
+              'minor' { $p = @($p[0], $p[1] + 1, 0) }
+              'patch' { $p = @($p[0], $p[1], $p[2] + 1) }
+            }
+            $v = $p -join '.'
+            [IO.File]::WriteAllText("$PWD\VERSION", "$v`n")
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add VERSION
+            # [skip ci]: bu otomatik commit derlemeyi tekrar tetiklemez (sonsuz döngü yok)
+            git commit -m "Sürüm v$v [skip ci]"
+            git push origin HEAD:main
+          }
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "VERSION dosyası geçersiz: '$v' (örn: 1.0.0)" }
+          if (git tag -l "v$v") { throw "v$v etiketi zaten var. Lütfen VERSION dosyasını artırın." }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Sürüm: v$v"
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Testler (kilitli bağımlılıklarla)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          uv venv .ci --python 3.12
+          uv pip install --python .ci\Scripts\python.exe -r app\requirements\lock-cpu.txt
+          uv pip install --python .ci\Scripts\python.exe pytest
+          .ci\Scripts\python.exe -m pytest -q tests
+          if ($LASTEXITCODE -ne 0) { throw "Testler başarısız" }
+
+      - name: Gömülü Python ve uv hazırla
+        run: |
+          $ErrorActionPreference = 'Stop'
+          uv python install 3.12 --install-dir build\pyinst
+          $dir = Get-ChildItem build\pyinst -Directory |
+            Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Test-Path "$($_.FullName)\pythonw.exe") } |
+            Select-Object -First 1
+          if (-not $dir) { throw "Python kurulumu bulunamadı" }
+          New-Item -ItemType Directory -Force build\python | Out-Null
+          Copy-Item "$($dir.FullName)\*" build\python -Recurse -Force
+          # Kullanılmayan parçaları çıkar (Tcl/Tk, testler, IDLE) -> daha küçük kurulum
+          foreach ($x in 'tcl', 'Lib\test', 'Lib\idlelib', 'Lib\tkinter', 'Lib\turtledemo', 'Lib\ensurepip') {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "build\python\$x"
+          }
+          Remove-Item -Force -ErrorAction SilentlyContinue build\python\DLLs\_tkinter.pyd, build\python\DLLs\tcl*.dll, build\python\DLLs\tk*.dll
+          & build\python\python.exe -c "import sys, ssl, sqlite3, ctypes, json, http.server, venv; print(sys.version)"
+          if ($LASTEXITCODE -ne 0) { throw "Gömülü Python doğrulanamadı" }
+          New-Item -ItemType Directory -Force build\uv | Out-Null
+          Copy-Item (Get-Command uv).Source build\uv\uv.exe
+          & build\uv\uv.exe --version
+
+      - name: Kurulum dosyasını derle (Inno Setup)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" installer\TestLoglayici.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup derlemesi başarısız" }
+          Get-ChildItem dist\*.exe | Format-Table Name, @{n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } }
+
+      - name: Sürüm notları (commit geçmişinden)
+        run: |
+          $v = '${{ steps.ver.outputs.version }}'
+          $prev = git describe --tags --abbrev=0 2>$null
+          $range = if ($prev) { "$prev..HEAD" } else { "HEAD" }
+          $lines = git log $range --no-merges --pretty=format:"- %s (%h)" | Where-Object { $_ -notmatch '\[skip ci\]' }
+          $notes = @(
+            "## Test Loglayıcı v$v", "",
+            "### Değişiklikler"
+          ) + $(if ($lines) { $lines } else { "- Bakım sürümü" }) + @(
+            "", "### Kurulum",
+            "1. ``TestLoglayici_Setup_v$v.exe`` dosyasını indirip çalıştırın.",
+            "2. Windows SmartScreen uyarısı çıkarsa: **Ek bilgi → Yine de çalıştır**.",
+            "3. Mevcut kurulumun üzerine kurabilirsiniz; test kayıtları, ayarlar, kütüphaneler ve modeller korunur."
+          )
+          $notes -join "`n" | Set-Content -Encoding utf8 notes.md
+          Get-Content notes.md
+
+      - name: GitHub Release oluştur
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = '${{ steps.ver.outputs.version }}'
+          gh release create "v$v" "dist\TestLoglayici_Setup_v$v.exe" `
+            --title "Test Loglayıcı v$v" --notes-file notes.md --target (git rev-parse HEAD)

@@ -1,0 +1,4 @@
+-r cpu.in
+# CTranslate2 (faster-whisper) için CUDA 12 + cuDNN 9 çalışma zamanı kütüphaneleri
+nvidia-cublas-cu12
+nvidia-cudnn-cu12==9.*

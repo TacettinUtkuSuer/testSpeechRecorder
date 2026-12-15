@@ -1,0 +1,17 @@
+# Temel (kayıt + web sunucusu + tray)
+fastapi
+uvicorn
+pystray
+pillow
+sounddevice
+soxr
+numpy
+segno
+truststore
+psutil
+# Analiz (ayrı süreçte yüklenir)
+faster-whisper
+sherpa-onnx
+scipy
+imageio-ffmpeg
+huggingface-hub
