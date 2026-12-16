@@ -16,26 +16,34 @@ DEFAULT_GLOSSARY = [
     "basınç", "sıcaklık", "termokupl", "hidrolik", "pnömatik", "kompresör",
     "akış", "litre/dakika", "kaçak", "titreşim", "rulman", "conta", "salmastra",
     "regülatör", "emniyet valfi", "debimetre", "tork", "devir", "frekans",
-    "invertör", "sensör", "DAQ", "kalibrasyon", "piston", "silindir", "nozul",
+    "invertör", "sensör", "DAQ", "kalibrasyon", "piston",
 ]
+
+_OLD_DEFAULT_GLOSSARY = DEFAULT_GLOSSARY + ["silindir", "nozul"]
 
 DEFAULTS: dict[str, Any] = {
     "port": DEFAULT_PORT,
     "record_dir": None,  # None -> paths.default_record_dir()
-    "model": None,  # None -> donanıma göre seçilir (setup sırasında yazılır)
+    "model": None,  # None -> önerilen model (setup sırasında yazılır)
     "language": "tr",
     "device": None,  # seçili mikrofon adı; None -> varsayılan
     "glossary": DEFAULT_GLOSSARY,
     "diarization_threshold": 0.55,
     "open_browser_on_start": True,
     "install_id": None,
+    "config_version": 1,
 }
 
+CONFIG_VERSION = 2
+
 MODEL_CHOICES = {
-    "small": "Hızlı (small)",
+    "large-v3-turbo": "Yüksek Doğruluk (large-v3-turbo) — önerilen",
     "medium": "Dengeli (medium)",
-    "large-v3-turbo": "Yüksek Doğruluk (large-v3-turbo)",
+    "small": "Hızlı (small) — Türkçede hata oranı yüksek",
 }
+# Whisper istem sınırı ~224 token; Türkçede ~2.5 karakter/token. Sözlük bu sınırın yarısını
+# geçmesin ki model asıl konuşmaya odaklansın.
+GLOSSARY_MAX_CHARS = 300
 
 _lock = threading.Lock()
 
@@ -50,6 +58,21 @@ def load() -> dict[str, Any]:
             if merged.get(k) is None and v is not None:
                 merged[k] = v
         return merged
+
+
+def migrate() -> None:
+    """Eski sürümlerin ayarlarını günceller (yalnızca bir kez)."""
+    cfg = load()
+    if int(cfg.get("config_version") or 1) >= CONFIG_VERSION:
+        return
+    # v1.0.0, CPU'da varsayılan olarak 'medium' seçiyordu; Türkçede daha doğru olan turbo'ya geç
+    if cfg.get("model") in (None, "medium"):
+        cfg["model"] = "large-v3-turbo"
+    # v1.0.0 varsayılan sözlüğü yeni karakter sınırına sığmıyordu; değiştirilmemişse yenisini koy
+    if cfg.get("glossary") == _OLD_DEFAULT_GLOSSARY:
+        cfg["glossary"] = list(DEFAULT_GLOSSARY)
+    cfg["config_version"] = CONFIG_VERSION
+    save(cfg)
 
 
 def save(cfg: dict[str, Any]) -> None:
@@ -78,6 +101,8 @@ def apply_install_info() -> dict[str, Any]:
     güvenle yazamaz; bunun yerine {app}\\install.json yazar. Her yeni kurulumda
     (install_id değişince) port buradan alınır, diğer ayarlar korunur.
     """
+    if paths.config_file().exists():
+        migrate()
     cfg = load()
     info = read_json(paths.install_info_file(), default=None)
     if isinstance(info, dict) and info.get("install_id") and info.get("install_id") != cfg.get("install_id"):
@@ -90,11 +115,12 @@ def apply_install_info() -> dict[str, Any]:
         cfg["install_id"] = info.get("install_id")
         save(cfg)
     elif not paths.config_file().exists():
+        cfg["config_version"] = CONFIG_VERSION
         save(cfg)
     return cfg
 
 
-def glossary_prompt(glossary: list[str], max_chars: int = 600) -> str:
+def glossary_prompt(glossary: list[str], max_chars: int = GLOSSARY_MAX_CHARS) -> str:
     """Whisper'a verilecek terim listesi. Whisper istem sınırı (~224 token) aşılmasın diye kırpılır."""
     words: list[str] = []
     total = 0

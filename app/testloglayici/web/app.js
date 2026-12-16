@@ -119,7 +119,7 @@ function onState(st) {
   const prev = S.state;
   S.state = st;
   const rec = st.recording;
-  $("#navRecDot").classList.toggle("hidden", !rec);
+  $("#navRecDot").classList.toggle("off", !rec);
   $("#recIdle").classList.toggle("hidden", !!rec);
   $("#recLive").classList.toggle("hidden", !rec);
   if (rec) renderLive(rec);
@@ -197,13 +197,20 @@ async function loadConfigAndModels() {
   S.info = await api("/api/info");
   const sel = $("#modelSelect");
   sel.innerHTML = Object.entries(S.info.model_choices).map(([k, v]) => {
-    const ready = S.info.models.whisper[k];
-    return `<option value="${k}">${esc(v)}${ready ? "" : " — ilk kullanımda indirilir"}</option>`;
+    return `<option value="${k}">${esc(v)}</option>`;
   }).join("");
-  sel.value = S.config.model || "medium";
-  const hw = S.info.hardware || {};
-  $("#modelHint").textContent = hw.gpu ? `GPU: ${hw.name}` : "CPU modunda çalışır";
+  sel.value = S.config.model || "large-v3-turbo";
+  updateModelHint();
 }
+
+function updateModelHint() {
+  if (!S.info) return;
+  const k = $("#modelSelect").value;
+  const hw = S.info.hardware || {};
+  const dev = hw.gpu ? `GPU: ${hw.name}` : "CPU modunda çalışır";
+  $("#modelHint").textContent = S.info.models.whisper[k] ? dev : `${dev} · ilk analizde indirilecek`;
+}
+$("#modelSelect").addEventListener("change", updateModelHint);
 
 $("#btnStart").onclick = async () => {
   const name = $("#testName").value.trim();
@@ -310,7 +317,7 @@ function renderResults(d) {
       <input type="text" placeholder="İsim yazın (örn: Ahmet)" value="${esc(s.name || "")}" maxlength="60">
       <div class="row">
         <button class="btn sm" data-sample="${esc(s.id)}" ${s.sample ? "" : "disabled"}>▶ 3 sn Örnek Dinle</button>
-        <label class="small row" style="gap:6px"><input type="checkbox" data-profile> Ses profili olarak kaydet</label>
+        <label class="check small"><input type="checkbox" data-profile> Ses profili olarak kaydet</label>
       </div>
     </div>`).join("") || `<div class="muted">Bu kayıtta konuşma algılanmadı.</div>`;
   $$("#speakers [data-sample]").forEach((b) => b.onclick = () => playSample(b.dataset.sample));
@@ -549,7 +556,7 @@ async function loadSettings() {
 }
 function updateGlossaryCount() {
   const len = $("#glossary").value.split(/[,\n]/).map((x) => x.trim()).filter(Boolean).join(", ").length;
-  $("#glossaryCount").textContent = len > 600 ? `⚠ ${len}/600 karakter — sınırı aşan terimler Whisper'a verilmez.` : `${len}/600 karakter`;
+  $("#glossaryCount").textContent = len > 300 ? `⚠ ${len}/300 karakter — sınırı aşan (sondaki) terimler Whisper'a verilmez. En önemli terimleri başa yazın.` : `${len}/300 karakter`;
 }
 $("#glossary").addEventListener("input", updateGlossaryCount);
 $("#threshold").addEventListener("input", () => $("#thresholdVal").textContent = Number($("#threshold").value).toFixed(2));

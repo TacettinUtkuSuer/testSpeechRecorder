@@ -29,7 +29,15 @@ RELIABLE_SECONDS = 1.5
 BLOCK_SIZE = 1000
 TWO_STAGE_ABOVE = 2500
 MIN_CLUSTER_SECONDS = 4.0
-PROFILE_MATCH_THRESHOLD = 0.60
+PROFILE_MATCH_THRESHOLD = 0.62
+PROFILE_MATCH_MARGIN = 0.05  # en iyi iki profil birbirine çok yakınsa isim verme
+
+# Satır içi konuşmacı değişimi: uzun satırlar kısa pencerelerle taranır
+WINDOW_SECONDS = 1.5
+WINDOW_STEP = 0.75
+REFINE_MIN_SECONDS = 3.0
+MIN_RUN_WINDOWS = 2  # en az ~2.25 sn süren bir değişim gerçek kabul edilir
+MIN_PIECE_SECONDS = 0.6
 
 SPEAKER_COLORS = [
     "#4E9BFF", "#FF9F43", "#2ED47A", "#FF5C7A", "#B57BFF",
@@ -213,8 +221,13 @@ def match_profiles(centroids: np.ndarray, profiles: dict[str, list[float]]) -> d
         return {}
     sims = centroids @ p.T
     result: dict[int, tuple[str, float]] = {}
+    ambiguous = set()
+    if sims.shape[1] > 1:
+        top2 = np.sort(sims, axis=1)[:, -2:]
+        ambiguous = {i for i in range(sims.shape[0]) if top2[i, 1] - top2[i, 0] < PROFILE_MATCH_MARGIN}
     pairs = sorted(
-        ((float(sims[i, j]), i, j) for i in range(sims.shape[0]) for j in range(sims.shape[1])),
+        ((float(sims[i, j]), i, j) for i in range(sims.shape[0]) for j in range(sims.shape[1])
+         if i not in ambiguous),
         reverse=True,
     )
     used_c, used_p = set(), set()
@@ -245,3 +258,94 @@ def pick_samples(segments: list[dict[str, Any]], labels: np.ndarray, emb: np.nda
         seg = segments[best]
         out[k] = {"audio_offset": seg["audio_offset"], "duration": min(want, max(1.0, seg["audio_end"] - seg["audio_offset"]))}
     return out
+
+
+# ------------------------------------------------------------------ satır içi konuşmacı değişimi
+
+def segment_windows(start: float, end: float) -> list[tuple[float, float]]:
+    """Uzun bir satırı örten kısa pencereler (yalnızca >= REFINE_MIN_SECONDS satırlar için)."""
+    if end - start < REFINE_MIN_SECONDS:
+        return []
+    out: list[tuple[float, float]] = []
+    t = start
+    while t + WINDOW_SECONDS <= end + 1e-6:
+        out.append((round(t, 3), round(t + WINDOW_SECONDS, 3)))
+        t += WINDOW_STEP
+    if out and out[-1][1] < end - 0.3:
+        out.append((round(end - WINDOW_SECONDS, 3), round(end, 3)))
+    return out
+
+
+def smooth_labels(labels: list[int], min_run: int = MIN_RUN_WINDOWS) -> list[int]:
+    """Çok kısa süren etiket değişimlerini (gürültü) komşu etiketle değiştirir."""
+    lab = list(labels)
+    for _ in range(len(lab)):
+        runs: list[list[int]] = []  # [etiket, başlangıç, uzunluk]
+        for i, l in enumerate(lab):
+            if runs and runs[-1][0] == l:
+                runs[-1][2] += 1
+            else:
+                runs.append([l, i, 1])
+        if len(runs) <= 1:
+            break
+        short = [r for r in runs if r[2] < min_run]
+        if not short:
+            break
+        r = min(short, key=lambda x: x[2])
+        k = runs.index(r)
+        prev_r = runs[k - 1] if k > 0 else None
+        next_r = runs[k + 1] if k + 1 < len(runs) else None
+        nb = max((x for x in (prev_r, next_r) if x is not None), key=lambda x: x[2])
+        for i in range(r[1], r[1] + r[2]):
+            lab[i] = nb[0]
+    return lab
+
+
+def refine_segment(seg: dict[str, Any], label: int, windows: list[tuple[float, float]],
+                   win_labels: list[int]) -> list[tuple[dict[str, Any], int, bool]]:
+    """Satırı pencere etiketlerine göre konuşmacı değişim noktalarından böler.
+
+    Dönen liste: (satır, etiket, bölündü_mü)
+    """
+    if not windows or len(win_labels) != len(windows):
+        return [(seg, label, False)]
+    wl = smooth_labels(win_labels)
+    if len(set(wl)) == 1:
+        # Pencerelerin hepsi aynı kişiyi gösteriyorsa onların kararına güven
+        return [(seg, wl[0], False)]
+    words = seg.get("words") or []
+    if not words:
+        majority = max(set(wl), key=wl.count)
+        return [(seg, majority, False)]
+    from .asr import words_to_segment
+
+    centers = np.array([(a + b) / 2 for a, b in windows])
+    groups: list[tuple[int, list[dict[str, Any]]]] = []
+    for w in words:
+        mid = (w["start"] + w["end"]) / 2
+        lab = wl[int(np.argmin(np.abs(centers - mid)))]
+        if groups and groups[-1][0] == lab:
+            groups[-1][1].append(w)
+        else:
+            groups.append((lab, [w]))
+    # Çok kısa parçaları komşusuna kat
+    merged: list[tuple[int, list[dict[str, Any]]]] = []
+    for lab, ws in groups:
+        dur = ws[-1]["end"] - ws[0]["start"]
+        if merged and dur < MIN_PIECE_SECONDS:
+            merged[-1][1].extend(ws)
+        elif merged and merged[-1][0] == lab:
+            merged[-1][1].extend(ws)
+        else:
+            merged.append((lab, list(ws)))
+    if len(merged) > 1 and merged[0][1][-1]["end"] - merged[0][1][0]["start"] < MIN_PIECE_SECONDS:
+        first = merged.pop(0)
+        merged[0] = (merged[0][0], first[1] + merged[0][1])
+    if len(merged) == 1:
+        return [(seg, merged[0][0], False)]
+    out = []
+    for lab, ws in merged:
+        piece = words_to_segment(ws)
+        if piece["text"]:
+            out.append((piece, lab, True))
+    return out or [(seg, label, False)]

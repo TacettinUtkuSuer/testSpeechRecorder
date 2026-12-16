@@ -49,3 +49,39 @@ def test_profile_matching_unique():
 def test_empty():
     labels, cents = diarize.diarize(np.zeros((0, 256), dtype=np.float32), np.zeros(0), 0.5)
     assert labels.size == 0 and cents.shape[0] == 0
+
+
+def _words(spec):
+    """spec: [(start, end, word)]"""
+    return [{"start": a, "end": b, "word": w} for a, b, w in spec]
+
+
+def test_split_on_pauses():
+    from testloglayici.analysis.asr import split_on_pauses
+
+    seg = {"start": 0.0, "end": 5.0, "text": "x",
+           "words": _words([(0.0, 0.4, " basınç"), (0.5, 0.9, " tamam"), (2.5, 2.9, " evet"), (3.0, 3.4, " devam")])}
+    parts = split_on_pauses(seg)
+    assert [p["text"] for p in parts] == ["basınç tamam", "evet devam"]
+    assert parts[1]["start"] == 2.5
+
+
+def test_refine_segment_splits_on_speaker_change():
+    words = _words([(t, t + 0.4, f" k{i}") for i, t in enumerate(np.arange(0.0, 6.0, 0.5))])
+    seg = {"start": 0.0, "end": 6.0, "text": "", "words": words}
+    windows = diarize.segment_windows(0.0, 6.0)
+    win_labels = [0 if (a + b) / 2 < 3.0 else 1 for a, b in windows]
+    out = diarize.refine_segment(seg, 0, windows, win_labels)
+    assert [lab for _, lab, _ in out] == [0, 1]
+    assert all(split for _, _, split in out)
+    assert out[0][0]["text"].startswith("k0") and out[1][0]["text"].endswith("k11")
+
+
+def test_refine_segment_ignores_single_window_noise():
+    words = _words([(t, t + 0.4, " a") for t in np.arange(0.0, 6.0, 0.5)])
+    seg = {"start": 0.0, "end": 6.0, "text": "", "words": words}
+    windows = diarize.segment_windows(0.0, 6.0)
+    win_labels = [0] * len(windows)
+    win_labels[3] = 1  # tek pencerelik sapma
+    out = diarize.refine_segment(seg, 0, windows, win_labels)
+    assert len(out) == 1 and out[0][1] == 0 and not out[0][2]

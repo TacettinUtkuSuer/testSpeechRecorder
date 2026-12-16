@@ -61,6 +61,6 @@ def detect_nvidia() -> dict:
 
 
 def recommended_model(hw: dict) -> str:
-    if hw.get("gpu") and hw.get("vram_mb", 0) >= 5000:
-        return "large-v3-turbo"
-    return "medium"
+    """Türkçede en yüksek doğruluk large-v3-turbo'dadır. CPU'da da medium ile benzer
+    hızda çalışır (kodlayıcısı büyük ama çözücüsü 4 katmanlı), bu yüzden her donanımda önerilir."""
+    return "large-v3-turbo"

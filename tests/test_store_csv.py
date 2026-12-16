@@ -78,7 +78,8 @@ def test_same_name_merges_speakers(tmp_path):
 
 def test_glossary_prompt_limit():
     p = config.glossary_prompt(["kavitasyon"] * 200)
-    assert len(p) <= 600 and p.startswith("kavitasyon, ")
+    assert len(p) <= config.GLOSSARY_MAX_CHARS and p.startswith("kavitasyon, ")
+    assert len(config.glossary_prompt(config.DEFAULT_GLOSSARY).split(", ")) == len(config.DEFAULT_GLOSSARY)
 
 
 def test_config_install_info(tmp_path, monkeypatch):
@@ -93,3 +94,16 @@ def test_config_install_info(tmp_path, monkeypatch):
     assert config.apply_install_info()["port"] == 9999  # aynı kurulum: dokunma
     write_json(info, {"port": 9200, "install_id": "b"})  # yeni kurulum
     assert config.apply_install_info()["port"] == 9200
+
+
+def test_migrate_medium_to_turbo():
+    from testloglayici.jsonio import write_json
+    from testloglayici import paths
+
+    write_json(paths.config_file(), {"port": 8765, "model": "medium", "glossary": config._OLD_DEFAULT_GLOSSARY})
+    config.apply_install_info()
+    assert config.load()["model"] == "large-v3-turbo"
+    assert config.load()["glossary"] == config.DEFAULT_GLOSSARY
+    config.update(model="medium")  # kullanıcı sonradan bilerek seçti
+    config.apply_install_info()
+    assert config.load()["model"] == "medium"

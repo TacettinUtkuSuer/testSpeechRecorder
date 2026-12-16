@@ -71,8 +71,12 @@ class Progress:
             write_json(self.path, self.state)
 
 
+# Ara sonuç biçimi değişince eski ara dosyalar yeniden üretilsin
+PIPELINE_VERSION = "2"
+
+
 def _glossary_hash(text: str, model: str) -> str:
-    return hashlib.sha1(f"{model}|{text}".encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha1(f"{PIPELINE_VERSION}|{model}|{text}".encode("utf-8")).hexdigest()[:12]
 
 
 def analyze(test_dir: Path) -> int:
@@ -167,12 +171,22 @@ def analyze(test_dir: Path) -> int:
 
         segs = asr.transcribe(whisper, audio, language, glossary, part_progress)
         embs = np.zeros((len(segs), extractor.dim), dtype=np.float32)
+        win_meta: list[list[float]] = []  # [satır_no, başlangıç, bitiş]
+        win_embs: list[np.ndarray] = []
         for j, s in enumerate(segs):
             win = diarize.segment_window(audio, s["start"], s["end"])
             if win.size >= 1600:
                 embs[j] = extractor.embed(win)
+            # Uzun satırlarda satır içi konuşmacı değişimini bulmak için kısa pencereler
+            for ws, we in diarize.segment_windows(s["start"], s["end"]):
+                chunk = audio[int(ws * store.SAMPLE_RATE):int(we * store.SAMPLE_RATE)]
+                if chunk.size >= 1600:
+                    win_meta.append([j, ws, we])
+                    win_embs.append(extractor.embed(chunk))
         np.save(ck_npy, embs)
-        write_json(ck_json, {"hash": ghash, "segments": segs})
+        np.save(work / f"part_{i + 1:03d}_win.npy",
+                np.vstack(win_embs) if win_embs else np.zeros((0, extractor.dim), dtype=np.float32))
+        write_json(ck_json, {"hash": ghash, "segments": segs, "windows": win_meta})
         del audio
         gc.collect()
         done_w += weights[i]
@@ -182,31 +196,79 @@ def analyze(test_dir: Path) -> int:
 
     # ---------------------------------------------------- 2) konuşmacı ayrıştırma
     prog.update("diarize", W_TRANSCRIBE, "Konuşmacılar ayrıştırılıyor", force=True)
-    segments: list[dict[str, Any]] = []
+    raw: list[dict[str, Any]] = []  # parça içi zamanlarla satırlar
     emb_list = []
+    win_by_seg: dict[int, tuple[list[tuple[float, float]], np.ndarray]] = {}
     for i, p in enumerate(parts):
         ck = read_json(work / f"part_{i + 1:03d}.json", default={"segments": []})
         e = np.load(work / f"part_{i + 1:03d}.npy")
+        wf = work / f"part_{i + 1:03d}_win.npy"
+        we = np.load(wf) if wf.exists() else np.zeros((0, e.shape[1] if e.ndim == 2 else 256), dtype=np.float32)
+        base_idx = len(raw)
+        per_seg: dict[int, list[int]] = {}
+        for k, (j, _ws, _we) in enumerate(ck.get("windows", [])):
+            per_seg.setdefault(int(j), []).append(k)
         for j, s in enumerate(ck["segments"]):
-            st_el = float(p["start_elapsed"]) + s["start"]
-            segments.append({
-                "part": i + 1,
-                "start_elapsed": round(st_el, 2),
-                "end_elapsed": round(float(p["start_elapsed"]) + s["end"], 2),
-                "audio_offset": round(offsets[i] + s["start"], 2),
-                "audio_end": round(offsets[i] + s["end"], 2),
-                "clock": store.format_clock(test["start_wall"], st_el),
-                "elapsed_str": store.format_elapsed(st_el),
-                "text": s["text"],
-            })
+            raw.append({**s, "part": i})
             emb_list.append(e[j])
+            if j in per_seg:
+                ks = per_seg[j]
+                win_by_seg[base_idx + j] = ([(ck["windows"][k][1], ck["windows"][k][2]) for k in ks], we[ks])
     emb = np.vstack(emb_list) if emb_list else np.zeros((0, extractor.dim), dtype=np.float32)
-    durations = np.array([s["audio_end"] - s["audio_offset"] for s in segments], dtype=np.float32)
+    raw_durations = np.array([s["end"] - s["start"] for s in raw], dtype=np.float32)
     threshold = float(cfg.get("diarization_threshold") or 0.55)
     n_spk = test.get("num_speakers")
-    labels, cents = diarize.diarize(emb, durations, threshold, int(n_spk) if n_spk else None)
+    raw_labels, cents = diarize.diarize(emb, raw_durations, threshold, int(n_spk) if n_spk else None)
+
+    # Satır içinde konuşmacı değişiyorsa satırı böl
+    final: list[tuple[dict[str, Any], int, np.ndarray]] = []
+    n_split = 0
+    zero = np.zeros(emb.shape[1] if emb.ndim == 2 and emb.shape[0] else 256, dtype=np.float32)
+    for idx, s in enumerate(raw):
+        lab = int(raw_labels[idx])
+        if idx in win_by_seg and cents.shape[0] > 1:
+            wins, wemb = win_by_seg[idx]
+            wl = [int(x) for x in np.argmax(diarize.normalize(wemb) @ cents.T, axis=1)]
+            pieces = diarize.refine_segment(s, lab, wins, wl)
+        else:
+            pieces = [(s, lab, False)]
+        if len(pieces) > 1:
+            n_split += 1
+        for piece, plab, was_split in pieces:
+            final.append(({**piece, "part": s["part"]}, plab, zero if was_split else emb[idx]))
+    if n_split:
+        log.info("%d satırda konuşmacı değişimi bulundu ve bölündü", n_split)
+
+    segments: list[dict[str, Any]] = []
+    for s, _lab, _e in final:
+        i = s["part"]
+        p = parts[i]
+        st_el = float(p["start_elapsed"]) + s["start"]
+        segments.append({
+            "part": i + 1,
+            "start_elapsed": round(st_el, 2),
+            "end_elapsed": round(float(p["start_elapsed"]) + s["end"], 2),
+            "audio_offset": round(offsets[i] + s["start"], 2),
+            "audio_end": round(offsets[i] + s["end"], 2),
+            "clock": store.format_clock(test["start_wall"], st_el),
+            "elapsed_str": store.format_elapsed(st_el),
+            "text": s["text"],
+        })
+    labels = np.array([lab for _s, lab, _e in final], dtype=int)
+    seg_emb = np.vstack([e for _s, _l, e in final]) if final else np.zeros((0, zero.size), dtype=np.float32)
+    durations = np.array([s["audio_end"] - s["audio_offset"] for s in segments], dtype=np.float32)
+
+    # Bölme sonrası hiç satırı kalmayan konuşmacıları çıkar, numaraları ilk konuşma sırasına göre yenile
+    order: list[int] = []
+    for l in labels:
+        if int(l) not in order:
+            order.append(int(l))
+    remap = {old: new for new, old in enumerate(order)}
+    labels = np.array([remap[int(l)] for l in labels], dtype=int)
+    cents = cents[order] if len(order) else cents[:0]
+
     matches = diarize.match_profiles(cents, profiles.embeddings())
-    samples = diarize.pick_samples(segments, labels, emb, cents)
+    samples = diarize.pick_samples(segments, labels, seg_emb, cents)
 
     speakers = []
     for k in range(cents.shape[0]):
